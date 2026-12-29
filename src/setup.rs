@@ -19,7 +19,7 @@ use crate::com::Com;
 use crate::download::{download, verified};
 use crate::lang::t;
 use crate::settings::Setting;
-use crate::{dialog, everything, reg, settings, window};
+use crate::{dialog, everything, reg, settings, update, window};
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -106,8 +106,8 @@ pub fn install() {
             dialog::tell(
                 done,
                 t(
-                    "Чтобы начать поиск, нажмите клавишу Windows и введите запрос.\n\nПараметры WSR доступны по кнопке с шестерёнкой в окне поиска и в контекстном меню значка в области уведомлений.",
-                    "To search, press the Windows key and type your query.\n\nWSR settings are available from the gear button in the search window and the shortcut menu of the notification area icon.",
+                    "Чтобы начать поиск, нажмите клавишу Windows и введите запрос.\n\nПараметры WSR доступны по кнопке с шестерёнкой в окне поиска.",
+                    "To search, press the Windows key and type your query.\n\nWSR settings are available from the gear button in the search window.",
                 ),
             );
         }
@@ -165,10 +165,17 @@ fn deploy(autostart: bool) -> Result<PathBuf> {
     let number = |name, value| reg::set_number(UNINSTALL, name, value);
     text(w!("DisplayName"), NAME);
     text(w!("DisplayVersion"), env!("CARGO_PKG_VERSION"));
-    text(w!("Publisher"), NAME);
+    text(w!("Publisher"), env!("CARGO_PKG_AUTHORS"));
+    text(w!("Comments"), env!("CARGO_PKG_DESCRIPTION"));
+    if let Some(repository) = update::repository() {
+        text(w!("URLInfoAbout"), repository);
+        text(w!("HelpLink"), &format!("{repository}/issues"));
+        text(w!("URLUpdateInfo"), &format!("{repository}/releases"));
+    }
     text(w!("DisplayIcon"), &exe.display().to_string());
     text(w!("InstallLocation"), &dir.display().to_string());
     text(w!("UninstallString"), &format!("\"{}\" --uninstall", exe.display()));
+    text(w!("QuietUninstallString"), &format!("\"{}\" --uninstall --quiet", exe.display()));
     number(w!("EstimatedSize"), fs::metadata(&exe).map_or(0, |m| (m.len() / 1024) as u32));
     number(w!("NoModify"), 1);
     number(w!("NoRepair"), 1);
@@ -261,7 +268,11 @@ fn fetch_and_run(file: &Path) -> Result<()> {
     if CANCELLED.load(Ordering::Relaxed) {
         return Ok(());
     }
+    let config = everything::config().filter(|config| !config.exists());
     run_installer(file)?;
+    if let Some(config) = config {
+        let _ = everything::hide_icon(&config);
+    }
     let exe = everything::exe().ok_or(t(
         "Программа установки Everything завершила работу, но программа не обнаружена.",
         "The Everything installer finished, but the program was not found.",

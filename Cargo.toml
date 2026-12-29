@@ -1,6 +1,7 @@
 [package]
 name = "wsr"
-version = "0.1.0"
+version = "0.1.1"
+authors = ["mirronake"]
 edition = "2024"
 rust-version = "1.91"
 publish = false

@@ -29,7 +29,8 @@ fn main() {
         println!("cargo:warning=rc.exe (Windows SDK) not found: the exe will have no icon");
         return;
     };
-    let version = env::var("CARGO_PKG_VERSION").unwrap();
+    let [version, author, license] =
+        ["VERSION", "AUTHORS", "LICENSE"].map(|name| env::var(format!("CARGO_PKG_{name}")).unwrap());
     let comma = format!("{},0", version.replace('.', ","));
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let (script, res) = (out.join("app.rc"), out.join("app.res"));
@@ -41,9 +42,12 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "WSR"
+      VALUE "CompanyName", "{author}"
       VALUE "FileDescription", "WSR: Start menu search"
       VALUE "FileVersion", "{version}"
+      VALUE "InternalName", "WSR"
+      VALUE "LegalCopyright", "Copyright (C) 2026 {author}. {license}"
+      VALUE "OriginalFilename", "WSR.exe"
       VALUE "ProductName", "WSR"
       VALUE "ProductVersion", "{version}"
     END

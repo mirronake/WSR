@@ -3,6 +3,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
+use std::{env, fs, io};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -184,7 +185,7 @@ fn usual_exe() -> Option<PathBuf> {
     ];
     PLACES
         .into_iter()
-        .filter_map(|(root, dir)| std::env::var_os(root).map(|root| PathBuf::from(root).join(dir)))
+        .filter_map(|(root, dir)| env::var_os(root).map(|root| PathBuf::from(root).join(dir)))
         .flat_map(|dir| ["Everything.exe", "Everything64.exe"].map(|name| dir.join(name)))
         .find(|path| path.is_file())
 }
@@ -219,6 +220,20 @@ fn from_command(command: &str) -> Option<PathBuf> {
 
 fn running_exe() -> Option<PathBuf> {
     foreign::exe(window()?).map(PathBuf::from)
+}
+
+pub fn config() -> Option<PathBuf> {
+    env::var_os("APPDATA").map(|root| Path::new(&root).join("Everything\\Everything.ini"))
+}
+
+pub fn hide_icon(config: &Path) -> io::Result<()> {
+    config.parent().map_or(Ok(()), fs::create_dir_all)?;
+    fs::write(config, without_icon(&fs::read_to_string(config).unwrap_or_default()))
+}
+
+fn without_icon(config: &str) -> String {
+    let rest = config.lines().filter(|line| *line != "[Everything]" && !line.starts_with("show_tray_icon="));
+    ["[Everything]", "show_tray_icon=0"].into_iter().chain(rest).map(|line| format!("{line}\r\n")).collect()
 }
 
 pub fn start(exe: &Path) -> bool {
@@ -292,6 +307,16 @@ mod tests {
         assert_eq!(find(r"D:\Ev\Uninstall.exe").as_deref(), Some(r"D:\Ev\Everything.exe"));
         assert_eq!(find("MsiExec.exe /X{B5F500BB}"), None);
         assert_eq!(find(""), None);
+    }
+
+    #[test]
+    fn hides_the_icon_and_keeps_other_settings() {
+        let hidden = "[Everything]\r\nshow_tray_icon=0\r\n";
+        assert_eq!(without_icon(""), hidden);
+        assert_eq!(
+            without_icon("[Everything]\r\nrun_in_background=1\r\nshow_tray_icon=1\r\n"),
+            format!("{hidden}run_in_background=1\r\n")
+        );
     }
 
     #[test]

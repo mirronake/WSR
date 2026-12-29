@@ -6,8 +6,8 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NIM_SETVERSION, NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
+    NIM_MODIFY, NIM_SETVERSION, NIN_BALLOONHIDE, NIN_BALLOONTIMEOUT, NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY,
+    NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, GetSystemMetrics, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LoadIconW,
@@ -47,9 +47,12 @@ fn write(to: &mut [u16], text: &str) {
 }
 
 pub fn add() {
-    if !Setting::Icon.on() {
-        return;
+    if Setting::Icon.on() {
+        show();
     }
+}
+
+fn show() {
     let mut data = data();
     data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
     data.uCallbackMessage = window::WM_TRAY;
@@ -63,6 +66,7 @@ pub fn add() {
 }
 
 pub fn tell_crash() {
+    show();
     let mut data = data();
     data.uFlags = NIF_INFO | NIF_SHOWTIP;
     data.dwInfoFlags = NIIF_WARNING | NIIF_RESPECT_QUIET_TIME;
@@ -79,6 +83,12 @@ pub fn tell_crash() {
 
 pub fn remove() {
     let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &data()) };
+}
+
+fn restore() {
+    if !Setting::Icon.on() {
+        remove();
+    }
 }
 
 pub fn taskbar_created() -> u32 {
@@ -135,10 +145,15 @@ fn choose(entries: &[Entry]) -> Option<Command> {
 
 pub fn event(lparam: LPARAM) {
     match lparam.0 as u32 & 0xFFFF {
-        NIN_BALLOONUSERCLICK => crash::report(),
+        NIN_BALLOONUSERCLICK => {
+            restore();
+            crash::report();
+        }
+        NIN_BALLOONTIMEOUT | NIN_BALLOONHIDE => restore(),
         NIN_SELECT | NIN_KEYSELECT => window::post(window::WM_SHOW),
         WM_CONTEXTMENU => match choose(&entries()) {
             Some(Command::Open) => window::post(window::WM_SHOW),
+            Some(Command::Toggle(Setting::Icon)) if !Setting::Icon.on() => remove(),
             Some(Command::Toggle(setting)) => setting.toggle(),
             Some(Command::Report) => crash::report(),
             Some(Command::Quit) => window::post(window::WM_EXIT),

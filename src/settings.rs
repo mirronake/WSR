@@ -48,7 +48,7 @@ impl Setting {
         match self {
             Self::Replace => replaces(),
             Self::Autostart => autostart(),
-            Self::Icon => read(TRAY_ICON),
+            Self::Icon => reg::number(KEY, TRAY_ICON) == Some(1),
             Self::Update => read(UPDATE),
         }
     }

@@ -1,3 +1,6 @@
+[![Stars](https://img.shields.io/github/stars/mirronake/WSR?style=flat&label=stars&color=c25a00)](https://github.com/mirronake/WSR/stargazers)
+![Built with AI](https://img.shields.io/badge/built%20with-AI-c25a00?style=flat)
+
 # WSR
 
 Windows Search Replace: fast search for the Windows 11 Start menu, powered by [Everything](https://www.voidtools.com).

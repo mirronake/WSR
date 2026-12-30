@@ -12,7 +12,9 @@ Press the Windows key and type. The Start menu stays the same, only the search i
 ## Install
 
 Download `WSR-Setup.exe` from [Releases](https://github.com/mirronake/WSR/releases/latest) and run it.
-Everything is installed automatically if it is missing. Requires 64-bit Windows 11.
+If Everything is missing, its official installer is downloaded, checked and run. Requires 64-bit Windows 11.
+
+The official site of Everything is [voidtools.com](https://www.voidtools.com). It is unavailable to some users, so WSR takes the same unmodified installer from a [mirror on GitHub](https://github.com/mirronake/WSR/releases/tag/everything-1.4.1.1032) first and from voidtools.com if the mirror fails.
 
 ## Shortcuts
 

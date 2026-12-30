@@ -14,7 +14,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{Owned, PCWSTR};
 
-use crate::com::Com;
+use crate::dialog::Page;
 use crate::lang::t;
 use crate::launch::{self, How};
 use crate::{dialog, settings, setup, update};
@@ -111,8 +111,7 @@ fn plain(text: &str) -> String {
 }
 
 pub fn report() {
-    std::thread::spawn(|| {
-        let _com = Com::new();
+    dialog::alone(|| {
         let Some(repository) = update::repository() else { return };
         let crash = file().and_then(|f| fs::read_to_string(f).ok());
         let facts = crash.clone().unwrap_or_else(versions);
@@ -126,7 +125,8 @@ pub fn report() {
         } else {
             t("Сообщение о проблеме", "Problem report")
         };
-        if !dialog::agree(title, &format!("{text}\n\n{facts}"), t("Продолжить", "Continue")) {
+        let page = Page::new(title, &format!("{text}\n\n{facts}")).button(t("Продолжить", "Continue"));
+        if !dialog::show(&page) {
             return;
         }
         let head = crash.as_ref().and_then(|c| c.lines().nth(1)).map_or(String::new(), |what| format!("Crash: {what}"));

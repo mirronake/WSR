@@ -1,8 +1,8 @@
-use std::error::Error;
 use std::fs::{self, File};
+use std::io;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::UNIX_EPOCH;
 
@@ -13,12 +13,15 @@ use windows::Win32::Security::Cryptography::{
 };
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 use windows::core::{Owned, PCWSTR, w};
 
 use crate::com::Com;
-use crate::download::{digest, download, verified};
+use crate::dialog::{Look, Page};
+use crate::download::{self, Result, digest, download};
+use crate::lang::t;
 use crate::settings::{self, Setting};
-use crate::{reg, setup, window};
+use crate::{dialog, reg, setup, window};
 
 const PUBLIC_KEY: &str = include_str!("../assets/update.pub");
 const FILE: &str = "WSR-Setup.exe";
@@ -30,8 +33,21 @@ pub const QUIET: u32 = 60_000;
 const LATER: u32 = 60 * 60_000;
 
 struct Ready {
+    version: String,
     setup: PathBuf,
     _guard: File,
+}
+
+impl Ready {
+    fn offer(&self) -> Page {
+        let title = format!("{} {}", t("Доступна версия WSR", "Available: WSR"), self.version);
+        let note = t("Во время обновления WSR будет перезапущена.", "WSR will restart during the update.");
+        Page::new(&title, &format!("{} {note}", installed())).button(t("Обновить", "Update"))
+    }
+
+    fn install(&self, flags: &[&str]) -> io::Result<()> {
+        Command::new(&self.setup).args(flags).spawn().map(drop)
+    }
 }
 
 static NEXT: Mutex<Option<Ready>> = Mutex::new(None);
@@ -48,26 +64,86 @@ pub fn tick() -> u32 {
     if let Some(next) = &*NEXT.lock().unwrap() {
         if !window::visible() && Setting::Update.on() && idle() >= QUIET {
             probe!("installing the update");
-            let _ = Command::new(&next.setup).arg(setup::UPDATE).spawn();
+            let _ = next.install(&[setup::UPDATE]);
             return LATER;
         }
         return QUIET;
     }
     if due() {
-        reg::set_number(settings::KEY, CHECKED, hours());
         thread::spawn(|| {
             let _com = Com::new();
-            match fetch() {
-                Ok(Some(new)) => {
-                    *NEXT.lock().unwrap() = Some(new);
-                    window::post(window::WM_UPDATE);
-                }
-                Ok(None) => probe!("update: none"),
+            match find() {
+                Ok(true) => window::post(window::WM_UPDATE),
+                Ok(false) => probe!("update: none"),
                 Err(why) => probe!("update: {why}"),
             }
         });
     }
     LATER
+}
+
+pub fn title() -> &'static str {
+    t("Проверить обновления", "Check for updates")
+}
+
+pub fn installed() -> String {
+    format!("{} {}.", t("Установлена версия", "Installed version:"), env!("CARGO_PKG_VERSION"))
+}
+
+pub fn check() {
+    dialog::alone(|| {
+        let offered = Arc::new(Mutex::new(None));
+        let found = offered.clone();
+        let wait = Page::new(
+            t("Проверка обновлений", "Checking for updates"),
+            t("Выполняется поиск новой версии WSR.", "Looking for a new version of WSR."),
+        );
+        let answer = dialog::run(None, wait, move |_, token| match find() {
+            Err(why) => {
+                let advice = t(
+                    "Проверьте подключение к Интернету и повторите попытку.",
+                    "Check your internet connection and try again.",
+                );
+                Page::new(
+                    t("Не удалось проверить обновления", "Could not check for updates"),
+                    &format!("{advice}\n\n{why}"),
+                )
+                .look(Look::Error)
+            }
+            Ok(_) => {
+                let next = token.commit().then(|| NEXT.lock().unwrap().take()).flatten();
+                let page = next.as_ref().map_or_else(newest, Ready::offer);
+                *found.lock().unwrap() = next;
+                page
+            }
+        });
+        let Some(next) = offered.lock().unwrap().take() else { return };
+        if answer.yes {
+            let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+            if let Err(why) = next.install(&[setup::UPDATE, setup::SHOW]) {
+                let title = t("Не удалось запустить обновление", "The update could not be started");
+                dialog::show(&Page::new(title, &why.to_string()).look(Look::Error));
+            }
+        }
+        if Setting::Update.on() {
+            *NEXT.lock().unwrap() = Some(next);
+        }
+    });
+}
+
+fn newest() -> Page {
+    Page::new(t("Обновлений нет", "WSR is up to date"), &installed())
+}
+
+fn find() -> Result<bool> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap();
+    if NEXT.lock().unwrap().is_none() {
+        reg::set_number(settings::KEY, CHECKED, hours());
+        let new = fetch()?;
+        *NEXT.lock().unwrap() = new;
+    }
+    Ok(NEXT.lock().unwrap().is_some())
 }
 
 fn idle() -> u32 {
@@ -84,7 +160,7 @@ fn due() -> bool {
     possible() && Setting::Update.on() && last.is_none_or(|last| hours().abs_diff(last) >= HOURS_BETWEEN_CHECKS)
 }
 
-fn fetch() -> Result<Option<Ready>, Box<dyn Error>> {
+fn fetch() -> Result<Option<Ready>> {
     let repository = repository().ok_or("no repository")?;
     let dir = setup::data("update").ok_or("LOCALAPPDATA")?;
     let _ = fs::remove_dir_all(&dir);
@@ -97,9 +173,9 @@ fn fetch() -> Result<Option<Ready>, Box<dyn Error>> {
         return Ok(None);
     }
     let setup = dir.join(FILE);
-    download(&format!("{repository}/releases/download/v{}/{FILE}", latest.version), &setup)?;
-    let guard = verified(&setup, &latest.sha256)?.ok_or("wrong checksum")?;
-    Ok(Some(Ready { setup, _guard: guard }))
+    let url = format!("{repository}/releases/download/v{}/{FILE}", latest.version);
+    let guard = download::fetch(&[&url], &setup, &latest.sha256)?;
+    Ok(Some(Ready { version: latest.version, setup, _guard: guard }))
 }
 
 struct Latest {

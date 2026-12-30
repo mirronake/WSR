@@ -52,7 +52,15 @@ pub fn want(item: &Item) -> Want {
 const LIMIT: usize = 400;
 const PAUSE: Duration = Duration::from_millis(40);
 
-type Ready = Arc<Mutex<HashMap<String, Option<Icon>>>>;
+const RECENT: Duration = Duration::from_secs(1);
+
+struct Cached {
+    icon: Option<Icon>,
+    used: Instant,
+}
+
+type Cache = HashMap<String, Cached>;
+type Ready = Arc<Mutex<Cache>>;
 
 #[derive(Default)]
 pub struct Icons {
@@ -91,13 +99,16 @@ impl Icons {
 
     pub fn with<R>(&mut self, want: Want, size: i32, draw: impl FnOnce(&Icon) -> R) -> Option<R> {
         let mut ready = self.ready.lock().unwrap();
-        let failed = match ready.get(&want.key) {
-            Some(Some(icon)) => return Some(draw(icon)),
-            Some(None) => true,
-            None => false,
-        };
+        let known = ready.get_mut(&want.key);
+        let failed = known.is_some();
+        if let Some(cached) = known {
+            cached.used = Instant::now();
+            if let Some(icon) = &cached.icon {
+                return Some(draw(icon));
+            }
+        }
         if ready.len() > LIMIT {
-            keep_common(&mut ready, &mut self.asked);
+            drop_old(&mut ready, &mut self.asked);
         }
         drop(ready);
         let ask = if failed { &want.source } else { &want.key };
@@ -108,8 +119,22 @@ impl Icons {
     }
 }
 
-fn keep_common(ready: &mut HashMap<String, Option<Icon>>, asked: &mut HashSet<String>) {
-    ready.retain(|key, icon| icon.is_some() && (key.starts_with("shell:") || key.starts_with("*.") || key == "folder"));
+fn common(key: &str) -> bool {
+    key.starts_with("shell:") || key.starts_with("*.") || key == "folder"
+}
+
+fn drop_old(ready: &mut Cache, asked: &mut HashSet<String>) {
+    ready.retain(|key, cached| {
+        let keep = common(key) || cached.used.elapsed() < RECENT;
+        if !keep {
+            asked.remove(key);
+        }
+        keep
+    });
+}
+
+fn keep_common(ready: &mut Cache, asked: &mut HashSet<String>) {
+    ready.retain(|key, cached| cached.icon.is_some() && common(key));
     if ready.len() > LIMIT {
         ready.clear();
     }
@@ -129,7 +154,7 @@ fn work(wanted: &Receiver<(Want, i32)>, ready: &Ready, stop: &AtomicBool) {
         let icon = load(&want.source, size, want.thumbnail).ok();
         let mut ready = ready.lock().unwrap();
         if icon.is_some() || !ready.contains_key(&want.key) {
-            ready.insert(want.key, icon);
+            ready.insert(want.key, Cached { icon, used: Instant::now() });
         }
         drop(ready);
         if waiting.is_empty() || shown.elapsed() > PAUSE {
@@ -192,4 +217,24 @@ fn pixels(bitmap: HBITMAP) -> Result<Icon> {
         }
     }
     Ok(Icon { width: w as u32, height: h as u32, bgra: bytes })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_cache_keeps_what_is_on_screen() {
+        let old = Instant::now().checked_sub(RECENT * 2).unwrap();
+        let cached = |used| Cached { icon: None, used };
+        let mut ready: Cache = (0..LIMIT).map(|i| (format!("C:\\{i}.png"), cached(old))).collect();
+        ready.insert("C:\\seen.png".into(), cached(Instant::now()));
+        ready.insert("*.txt".into(), cached(old));
+        let mut asked: HashSet<String> = ready.keys().cloned().chain(["C:\\queued.png".into()]).collect();
+        drop_old(&mut ready, &mut asked);
+        let mut left: Vec<_> = ready.keys().map(String::as_str).collect();
+        left.sort_unstable();
+        assert_eq!(left, ["*.txt", "C:\\seen.png"]);
+        assert!(asked.len() == 3 && asked.contains("C:\\queued.png"));
+    }
 }

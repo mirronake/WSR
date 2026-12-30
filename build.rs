@@ -2,8 +2,16 @@ use std::{env, fs, path::PathBuf, process::Command};
 
 const ICON: &str = "assets/WSR.ico";
 const MANIFEST: &str = "assets/wsr.manifest";
-const DELAYED: [&str; 7] =
-    ["d2d1.dll", "dwrite.dll", "comctl32.dll", "urlmon.dll", "bcrypt.dll", "uiautomationcore.dll", "imm32.dll"];
+const DELAYED: [&str; 8] = [
+    "d2d1.dll",
+    "dwrite.dll",
+    "comctl32.dll",
+    "urlmon.dll",
+    "wininet.dll",
+    "bcrypt.dll",
+    "uiautomationcore.dll",
+    "imm32.dll",
+];
 const LINK: [&str; 6] = [
     "/DEPENDENTLOADFLAG:0x800",
     "/NODEFAULTLIB:libucrt.lib",

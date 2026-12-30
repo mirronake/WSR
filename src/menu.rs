@@ -52,7 +52,8 @@ pub fn settings() -> Vec<Choice> {
         .collect();
     let mut quit = Choice::new(Target::Quit, "\u{E7E8}", t("Завершить работу WSR", "Exit WSR"), "").after_line();
     if update::repository().is_some() {
-        all.push(Choice::new(Target::Report, "\u{ED15}", crash::title(), "").after_line());
+        all.push(Choice::new(Target::CheckUpdate, "\u{E895}", update::title(), "").after_line());
+        all.push(Choice::new(Target::Report, "\u{ED15}", crash::title(), ""));
         quit.line = false;
     }
     all.push(quit);

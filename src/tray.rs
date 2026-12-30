@@ -100,6 +100,7 @@ pub fn taskbar_created() -> u32 {
 enum Command {
     Open,
     Toggle(Setting),
+    CheckUpdate,
     Report,
     Quit,
 }
@@ -115,6 +116,7 @@ fn entries() -> Vec<Entry> {
     all.extend(Setting::all().filter(|s| *s != Setting::Icon).map(|s| Some((Command::Toggle(s), s.title(), s.on()))));
     all.extend([Some((Command::Toggle(Setting::Icon), hide, false)), None]);
     if update::repository().is_some() {
+        all.push(Some((Command::CheckUpdate, update::title(), false)));
         all.push(Some((Command::Report, crash::title(), false)));
     }
     all.push(Some((Command::Quit, t("Завершить работу WSR", "Exit WSR"), false)));
@@ -155,6 +157,7 @@ pub fn event(lparam: LPARAM) {
             Some(Command::Open) => window::post(window::WM_SHOW),
             Some(Command::Toggle(Setting::Icon)) if !Setting::Icon.on() => remove(),
             Some(Command::Toggle(setting)) => setting.toggle(),
+            Some(Command::CheckUpdate) => update::check(),
             Some(Command::Report) => crash::report(),
             Some(Command::Quit) => window::post(window::WM_EXIT),
             None => {}

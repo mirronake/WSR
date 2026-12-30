@@ -47,8 +47,10 @@ impl View {
         ((self.list().h / ROW) as i32 - 1).max(1)
     }
 
-    pub fn wheel(&mut self, points: f32, at: (f32, f32)) {
-        self.goal = (self.goal + points).clamp(0.0, self.max_scroll());
+    pub fn wheel(&mut self, notches: f32, lines: u32, at: (f32, f32)) {
+        const LINE: f32 = 32.0;
+        let notch = (lines as f32 * LINE).min(self.list().h);
+        self.goal = (self.goal + notches * notch).clamp(0.0, self.max_scroll());
         self.rolled = Some(at);
     }
 
@@ -64,10 +66,13 @@ impl View {
 
     // The rows move under a resting mouse, so what it points at is looked up again after each frame.
     pub fn follow(&mut self) -> bool {
-        let Some((x, y)) = self.rolled else { return false };
-        let changed = self.point_at(self.hit(x, y));
+        self.rolled.is_some_and(|at| self.mouse_at(at))
+    }
+
+    pub fn mouse_at(&mut self, at: (f32, f32)) -> bool {
+        let changed = self.point_at(self.hit(at.0, at.1));
         if self.scroll != self.goal {
-            self.rolled = Some((x, y));
+            self.rolled = Some(at);
         }
         changed
     }
@@ -135,10 +140,11 @@ mod tests {
         let mouse = (400.0, 400.0);
         v.point_at(v.hit(mouse.0, mouse.1));
         let before = v.hover;
-        v.wheel(100.0, mouse);
+        v.wheel(1.0, 3, mouse);
         while v.glide(true) {
             canvas.frame(v.theme.base, |p| v.paint(p));
             v.follow();
+            v.mouse_at(mouse);
         }
         canvas.frame(v.theme.base, |p| v.paint(p));
         v.follow();
@@ -146,6 +152,15 @@ mod tests {
         assert_ne!(v.hover, before);
         v.point_at(None);
         assert!(!v.follow() && v.hover.is_none());
+    }
+
+    #[test]
+    fn a_notch_is_never_longer_than_the_list() {
+        let mut v = long_list();
+        v.wheel(1.0, 3, (0.0, 0.0));
+        assert_eq!(v.goal, 96.0);
+        v.wheel(1.0, u32::MAX, (0.0, 0.0));
+        assert_eq!(v.goal, 96.0 + v.list().h);
     }
 
     #[test]

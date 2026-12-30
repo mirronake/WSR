@@ -10,7 +10,7 @@ use crate::everything::{self, Item, Trouble};
 use crate::launch::{self, How};
 use crate::query::Filter;
 use crate::view::{Pick, Target};
-use crate::{clipboard, crash};
+use crate::{clipboard, crash, setup, update};
 
 pub fn run(target: Target) {
     match target {
@@ -29,6 +29,10 @@ pub fn run(target: Target) {
             repaint();
         }
         Target::Toggle(setting) => setting.toggle(),
+        Target::CheckUpdate => {
+            hide();
+            update::check();
+        }
         Target::Report => {
             hide();
             crash::report();
@@ -57,7 +61,10 @@ pub fn run(target: Target) {
             let text = view(|v| v.everything_search());
             match everything::exe() {
                 Some(exe) => launching(move || everything::open(&exe, &text)),
-                None => launching(|| launch::open("https://www.voidtools.com/downloads/", How::Open)),
+                None => {
+                    hide();
+                    setup::offer_everything();
+                }
             }
         }
         Target::Fix => match view(|v| v.trouble) {

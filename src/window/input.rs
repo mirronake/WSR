@@ -7,10 +7,12 @@ use windows::Win32::UI::Input::Ime::{
     ImmSetCandidateWindow, ImmSetCompositionWindow,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::{IDC_ARROW, IDC_IBEAM, LoadCursorW, SetCursor, WHEEL_DELTA};
+use windows::Win32::UI::WindowsAndMessaging::{
+    IDC_ARROW, IDC_IBEAM, LoadCursorW, SPI_GETWHEELSCROLLLINES, SetCursor, WHEEL_DELTA,
+};
 
 use super::handle::window;
-use super::{actions, animations, blink, glide, hide, repaint, scale, search, send_more, view};
+use super::{actions, animations, blink, glide, hide, repaint, scale, search, send_more, system, view};
 use crate::clipboard;
 use crate::edit::{self, Step};
 use crate::launch::How;
@@ -119,12 +121,7 @@ pub fn character(unit: u16) {
 }
 
 pub fn compose() {
-    let Some((x, y, scale)) = view(|v| {
-        let (x, y) = v.caret_place();
-        Some((x, y, v.scale))
-    }) else {
-        return;
-    };
+    let ((x, y), scale) = view(|v| (v.caret_place(), v.scale));
     let below = |down: f32| POINT { x: (x * scale) as i32, y: ((y + down) * scale) as i32 };
     let word = COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: below(0.0), ..Default::default() };
     let choices = CANDIDATEFORM { dwStyle: CFS_CANDIDATEPOS, ptCurrentPos: below(28.0), ..Default::default() };
@@ -161,9 +158,10 @@ pub fn mouse_move(lparam: LPARAM, pressed: bool) {
             v.edit.caret = v.caret_at(x);
             true
         }
-        _ => v.point_at(v.hit(x, y)),
+        _ => v.mouse_at((x, y)),
     });
     if changed {
+        cursor();
         repaint();
         send_more();
     }
@@ -194,8 +192,16 @@ pub fn mouse_down(lparam: LPARAM) {
             });
             blink();
         }
-        Some(Target::Scrollbar) => view(|v| v.grab(y)),
-        Some(Target::Row(i)) => view(|v| v.select(i)),
+        Some(Target::Scrollbar) => {
+            view(|v| v.grab(y));
+            send_more();
+        }
+        Some(Target::Row(i)) => {
+            view(|v| v.select(i));
+            if view(|v| v.pick().is_none()) {
+                PRESSED.set(None);
+            }
+        }
         _ => return,
     }
     repaint();
@@ -227,12 +233,13 @@ pub fn right_click(lparam: LPARAM) {
 }
 
 pub fn wheel(turned: i16, lparam: LPARAM) {
-    const NOTCH: f32 = 96.0;
+    let mut lines = 3u32;
+    system(SPI_GETWHEELSCROLLLINES, &mut lines);
     let mut at = POINT { x: i32::from(lparam.0 as i16), y: i32::from((lparam.0 >> 16) as i16) };
     let _ = unsafe { ScreenToClient(window(), &mut at) };
     view(|v| {
         v.close_menu();
-        v.wheel(-f32::from(turned) / WHEEL_DELTA as f32 * NOTCH, (at.x as f32 / v.scale, at.y as f32 / v.scale));
+        v.wheel(-f32::from(turned) / WHEEL_DELTA as f32, lines, (at.x as f32 / v.scale, at.y as f32 / v.scale));
     });
     glide(animations());
 }

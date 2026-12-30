@@ -90,6 +90,7 @@ pub enum Target {
     Everything,
     Settings,
     Toggle(Setting),
+    CheckUpdate,
     Report,
     Quit,
     Fix,
@@ -366,7 +367,7 @@ impl View {
                 let (title, button) = if self.not_installed {
                     (
                         t("Программа Everything не установлена", "Everything is not installed"),
-                        t("Открыть страницу загрузки", "Open download page"),
+                        t("Установить Everything", "Install Everything"),
                     )
                 } else {
                     (

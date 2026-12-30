@@ -1,8 +1,6 @@
-use std::error::Error;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use std::{env, fs, io, process, thread};
 
@@ -15,23 +13,27 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SW_HIDE};
 use windows::core::{HSTRING, Interface, Owned, PCWSTR, w};
 
-use crate::com::Com;
-use crate::download::{download, verified};
+use crate::dialog::{Look, Page, Token};
+use crate::download::{Result, fetch};
 use crate::lang::t;
 use crate::settings::Setting;
 use crate::{dialog, everything, reg, settings, update, window};
 
-type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
-
 const NAME: &str = "WSR";
 const UNINSTALL: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\WSR");
 const WINDOWS_11: u32 = 22000;
-const EVERYTHING_URL: &str = "https://www.voidtools.com/Everything-1.4.1.1032.x64-Setup.exe";
+// voidtools.com is the official source, but some providers cut it off, so the mirror goes first.
+const EVERYTHING_URLS: [&str; 2] = [
+    concat!(
+        env!("CARGO_PKG_REPOSITORY"),
+        "/releases/download/everything-1.4.1.1032/Everything-1.4.1.1032.x64-Setup.exe"
+    ),
+    "https://www.voidtools.com/Everything-1.4.1.1032.x64-Setup.exe",
+];
 const EVERYTHING_SHA256: &str = "c42efad041d4c0bb4d4ac97ae7cbe89f153ec1fe078772392e749c7f5d5282d3";
 
 pub const UPDATE: &str = "--update";
-
-static CANCELLED: AtomicBool = AtomicBool::new(false);
+pub const SHOW: &str = "--show";
 
 pub fn updating() -> bool {
     crate::has_flag(UPDATE)
@@ -60,7 +62,6 @@ fn shortcut() -> Option<PathBuf> {
 }
 
 pub fn install() {
-    let _com = Com::new();
     if windows_build() < WINDOWS_11 {
         dialog::fail(
             t("Требуется Windows 11", "Windows 11 is required"),
@@ -73,8 +74,8 @@ pub fn install() {
     let missing = !updating() && everything::exe().is_none();
     let text = if missing {
         t(
-            "WSR заменяет стандартный поиск в меню «Пуск». Для поиска файлов используется программа Everything.\n\nПрограмма Everything на этом компьютере не установлена. Она будет загружена с веб-сайта voidtools.com (2 МБ) и установлена автоматически. Потребуется подтвердить запрос контроля учётных записей.",
-            "WSR replaces the standard Start menu search. Files are searched with Everything.\n\nEverything is not installed on this computer. Setup will download it from voidtools.com (2 MB) and install it automatically. You will need to confirm a User Account Control prompt.",
+            "WSR заменяет стандартный поиск в меню «Пуск». Для поиска файлов используется программа Everything.\n\nПрограмма Everything на этом компьютере не установлена. Её официальный установщик (2 МБ) будет загружен и запущен автоматически. Потребуется подтвердить запрос контроля учётных записей.",
+            "WSR replaces the standard Start menu search. Files are searched with Everything.\n\nEverything is not installed on this computer. Its official installer (2 MB) will be downloaded and run automatically. You will need to confirm a User Account Control prompt.",
         )
     } else {
         t(
@@ -88,35 +89,50 @@ pub fn install() {
     } else {
         (t("Установка WSR", "WSR Setup"), t("Установить", "Install"), t("Установка завершена", "Setup complete"))
     };
-    let check = (Setting::Autostart.title(), old.is_none() || Setting::Autostart.on());
-    let Some(autostart) = dialog::offer(title, text, yes, check) else { return };
-    if missing && let Err(why) = install_everything() {
-        let note = t(
-            "Установка WSR будет продолжена. Поиск приложений и параметров будет доступен, а программу Everything можно установить позднее с веб-сайта voidtools.com.",
-            "WSR setup will continue. Apps and settings will be searchable, and Everything can be installed later from voidtools.com.",
-        );
-        dialog::warn(
-            t("Не удалось установить Everything", "Everything could not be installed"),
-            &format!("{why}\n\n{note}"),
-        );
-    }
-    match deploy(autostart) {
-        Ok(exe) => {
-            start(&exe);
-            dialog::tell(
-                done,
-                t(
-                    "Чтобы начать поиск, нажмите клавишу Windows и введите запрос.\n\nПараметры WSR доступны по кнопке с шестерёнкой в окне поиска.",
-                    "To search, press the Windows key and type your query.\n\nWSR settings are available from the gear button in the search window.",
-                ),
-            );
+    let ask =
+        Page::new(title, text).button(yes).check(Setting::Autostart.title(), old.is_none() || Setting::Autostart.on());
+    let wait = Page::new(title, t("Выполняется установка.", "Installing."));
+    let answer = dialog::run((!updating()).then_some(ask), wait, move |checked, token| {
+        let trouble = if missing { install_everything(token).err() } else { None };
+        if !token.commit() {
+            return Page::new("", "");
         }
-        Err(why) => {
-            if let Some(old) = old {
-                start(&old);
+        match deploy(if updating() { Setting::Autostart.on() } else { checked }) {
+            Ok(exe) => {
+                start(&exe);
+                match trouble {
+                    None if updating() => Page::new(done, &update::installed()),
+                    None => Page::new(
+                        done,
+                        t(
+                            "Чтобы начать поиск, нажмите клавишу Windows и введите запрос.\n\nПараметры WSR доступны по кнопке с шестерёнкой в окне поиска.",
+                            "To search, press the Windows key and type your query.\n\nWSR settings are available from the gear button in the search window.",
+                        ),
+                    ),
+                    Some(why) => {
+                        let note = t(
+                            "Поиск приложений и параметров уже доступен, а программу Everything можно установить позднее из окна поиска WSR.",
+                            "Apps and settings are already searchable, and Everything can be installed later from the WSR search window.",
+                        );
+                        Page::new(
+                            t("WSR установлена без Everything", "WSR is installed without Everything"),
+                            &format!("{why}\n\n{note}"),
+                        )
+                        .look(Look::Warning)
+                    }
+                }
             }
-            dialog::fail(t("Не удалось установить WSR", "WSR could not be installed"), &why.to_string());
+            Err(why) => {
+                if let Some(old) = old {
+                    start(&old);
+                }
+                Page::new(t("Не удалось установить WSR", "WSR could not be installed"), &why.to_string())
+                    .look(Look::Error)
+            }
         }
+    });
+    if answer.failed {
+        process::exit(1);
     }
 }
 
@@ -125,8 +141,10 @@ fn admin() -> bool {
 }
 
 fn start(exe: &Path) {
-    let _ = if admin() && !updating() {
-        Command::new("explorer.exe").arg(exe).spawn()
+    let through_explorer = data("start.lnk")
+        .filter(|link| admin() && !updating() && make_shortcut(exe, settings::BACKGROUND, link).is_ok());
+    let _ = if let Some(link) = through_explorer {
+        Command::new("explorer.exe").arg(link).spawn()
     } else {
         Command::new(exe).arg(settings::BACKGROUND).spawn()
     };
@@ -180,8 +198,8 @@ fn deploy(autostart: bool) -> Result<PathBuf> {
     number(w!("NoModify"), 1);
     number(w!("NoRepair"), 1);
     settings::set_autostart(autostart.then_some(&exe));
-    if let Some(link) = shortcut() {
-        make_shortcut(&exe, &link)?;
+    if let Some(link) = shortcut().filter(|link| !updating() || link.exists()) {
+        make_shortcut(&exe, "", &link)?;
     }
     Ok(exe)
 }
@@ -191,7 +209,8 @@ pub fn uninstall() {
         "Стандартный поиск в меню «Пуск» будет восстановлен. Программа Everything останется на компьютере, при необходимости её можно удалить отдельно.",
         "The standard Start menu search will be restored. Everything will remain on this computer and can be removed separately.",
     );
-    if !dialog::agree(t("Удаление WSR", "Uninstall WSR"), text, t("Удалить", "Uninstall")) {
+    let ask = Page::new(t("Удаление WSR", "Uninstall WSR"), text).button(t("Удалить", "Uninstall"));
+    if !dialog::show(&ask) {
         return;
     }
     quit_running();
@@ -228,44 +247,56 @@ fn quit_running() {
     }
 }
 
-fn make_shortcut(exe: &Path, link: &Path) -> windows::core::Result<()> {
+fn make_shortcut(exe: &Path, arguments: &str, link: &Path) -> windows::core::Result<()> {
     unsafe {
         let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         shell.SetPath(&HSTRING::from(exe))?;
+        shell.SetArguments(&HSTRING::from(arguments))?;
         shell.cast::<IPersistFile>()?.Save(&HSTRING::from(link), true)
     }
 }
 
-fn install_everything() -> Result<()> {
-    let title = t("Установка Everything", "Installing Everything");
-    let text = t(
-        "Выполняется загрузка с веб-сайта voidtools.com и установка программы.",
-        "Downloading the program from voidtools.com and installing it.",
-    );
-    dialog::progress(title, text, get_everything).unwrap_or_else(|| {
-        CANCELLED.store(true, Ordering::Relaxed);
-        Err(t("Установка Everything отменена.", "The installation of Everything was canceled.").into())
-    })
+pub fn offer_everything() {
+    dialog::alone(|| {
+        let ask = Page::new(
+            t("Программа Everything не установлена", "Everything is not installed"),
+            t(
+                "Официальный установщик Everything (2 МБ) будет загружен и запущен автоматически. Потребуется подтвердить запрос контроля учётных записей.",
+                "The official Everything installer (2 MB) will be downloaded and run automatically. You will need to confirm a User Account Control prompt.",
+            ),
+        )
+        .button(t("Установить", "Install"));
+        let wait = Page::new(
+            t("Установка Everything", "Installing Everything"),
+            t("Выполняется загрузка и установка.", "Downloading and installing."),
+        );
+        dialog::run(Some(ask), wait, |_, token| match install_everything(token) {
+            Ok(()) => Page::new(
+                t("Программа Everything установлена", "Everything is installed"),
+                t("Поиск файлов в WSR теперь доступен.", "File search in WSR is now available."),
+            ),
+            Err(why) => {
+                Page::new(t("Не удалось установить Everything", "Everything could not be installed"), &why.to_string())
+                    .look(Look::Error)
+            }
+        });
+    });
 }
 
-fn get_everything() -> Result<()> {
+fn install_everything(token: &Token) -> Result<()> {
     let stamp = UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
     let dir = env::temp_dir().join(format!("wsr-{}-{stamp}", process::id()));
     fs::create_dir(&dir)?;
-    let result = fetch_and_run(&dir.join("Everything-Setup.exe"));
+    let result = fetch_and_run(&dir.join("Everything-Setup.exe"), token);
     let _ = fs::remove_dir_all(&dir);
     result
 }
 
-fn fetch_and_run(file: &Path) -> Result<()> {
-    download(EVERYTHING_URL, file).map_err(|e| {
-        format!("{} {e}", t("Не удалось загрузить программу Everything.", "Everything could not be downloaded."))
+fn fetch_and_run(file: &Path, token: &Token) -> Result<()> {
+    let _guard = fetch(&EVERYTHING_URLS, file, EVERYTHING_SHA256).map_err(|why| {
+        format!("{} {why}", t("Не удалось загрузить программу Everything.", "Everything could not be downloaded."))
     })?;
-    let _guard = verified(file, EVERYTHING_SHA256)?.ok_or(t(
-        "Контрольная сумма загруженного файла не соответствует официальной. Файл не был запущен.",
-        "The checksum of the downloaded file does not match the official one. The file was not run.",
-    ))?;
-    if CANCELLED.load(Ordering::Relaxed) {
+    if !token.commit() {
         return Ok(());
     }
     let config = everything::config().filter(|config| !config.exists());
@@ -277,7 +308,7 @@ fn fetch_and_run(file: &Path) -> Result<()> {
         "Программа установки Everything завершила работу, но программа не обнаружена.",
         "The Everything installer finished, but the program was not found.",
     ))?;
-    if !admin() {
+    if !admin() || !is_setup() {
         everything::start(&exe);
     }
     Ok(())

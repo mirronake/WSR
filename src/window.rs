@@ -324,10 +324,13 @@ fn take_typed(keys: bool) -> bool {
     changed
 }
 
+fn system<T>(what: SYSTEM_PARAMETERS_INFO_ACTION, value: &mut T) {
+    let _ = unsafe { SystemParametersInfoW(what, 0, Some((&raw mut *value).cast()), Default::default()) };
+}
+
 fn animations() -> bool {
     let mut on = BOOL(1);
-    let _ =
-        unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut on).cast()), Default::default()) };
+    system(SPI_GETCLIENTAREAANIMATION, &mut on);
     on.as_bool()
 }
 
